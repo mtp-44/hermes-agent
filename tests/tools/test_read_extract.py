@@ -89,6 +89,28 @@ class TestIsExtractable(unittest.TestCase):
 # Optional anydoc-backed formats (PDF, legacy Office, ODF, RTF, EPUB)
 # ---------------------------------------------------------------------------
 
+def _minimal_pdf(text: str) -> bytes:
+    """One-page PDF with a single text line and a correct xref table."""
+    stream = f"BT /F1 12 Tf 72 720 Td ({text}) Tj ET".encode("ascii")
+    objects = [
+        b"<< /Type /Catalog /Pages 2 0 R >>",
+        b"<< /Type /Pages /Kids [3 0 R] /Count 1 >>",
+        b"<< /Type /Page /Parent 2 0 R /MediaBox [0 0 612 792] /Contents 4 0 R"
+        b" /Resources << /Font << /F1 5 0 R >> >> >>",
+        b"<< /Length %d >>\nstream\n%s\nendstream" % (len(stream), stream),
+        b"<< /Type /Font /Subtype /Type1 /BaseFont /Helvetica >>",
+    ]
+    out, offsets = bytearray(b"%PDF-1.4\n"), []
+    for number, body in enumerate(objects, start=1):
+        offsets.append(len(out))
+        out += b"%d 0 obj\n%s\nendobj\n" % (number, body)
+    xref = len(out)
+    out += b"xref\n0 %d\n0000000000 65535 f \n" % (len(objects) + 1)
+    out += b"".join(b"%010d 00000 n \n" % offset for offset in offsets)
+    out += b"trailer\n<< /Size %d /Root 1 0 R >>\nstartxref\n%d\n%%%%EOF\n" % (len(objects) + 1, xref)
+    return bytes(out)
+
+
 class TestAnydocExtraction(unittest.TestCase):
     """Real-binding tests — skipped when firecrawl-anydoc is not installed."""
 
@@ -122,6 +144,18 @@ class TestAnydocExtraction(unittest.TestCase):
             fh.write(b"\x00\x01 not a pdf at all")
         with self.assertRaises(ExtractionError):
             extract_document_text(p)
+
+    def test_pdf_with_bytes_before_the_header_still_extracts(self):
+        """Bank and scanner exports put a few bytes before ``%PDF-``; every PDF reader accepts
+        the header inside the first 1024 bytes, so read_file must too."""
+        from tools.read_extract import extract_document_bytes
+
+        pdf = b'"\xd7\xa6' + _minimal_pdf("Statement balance 42")
+        p = os.path.join(self.tmp, "statement.pdf")
+        with open(p, "wb") as fh:
+            fh.write(pdf)
+        self.assertIn("Statement balance 42", extract_document_bytes(pdf, p))
+        self.assertIn("Statement balance 42", extract_document_text(p))
 
     def test_stdlib_docx_path_still_authoritative(self):
         """A .docx keeps using the stdlib extractor even with anydoc

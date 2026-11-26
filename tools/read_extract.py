@@ -208,12 +208,28 @@ def _ocr_scanned_pdf(mod: Any, path: str, exc: BaseException) -> str:
     return _needs_ocr_warning(path, pages, hosted_error)  # whole doc is scans: the warning IS it
 
 
+PDF_HEADER_WINDOW = 1024  # readers accept %PDF- anywhere in the first 1024 bytes
+
+
+def _pdf_preamble(head: bytes, path: str) -> int:
+    """Bytes of junk before the ``%PDF-`` header (0 when absent or not a PDF). Bank and scanner
+    exports prepend a few bytes; anydoc sniffs offset 0 and reports such a file as plain text."""
+    if Path(path).suffix.lower() != ".pdf":
+        return 0
+    return max(head[:PDF_HEADER_WINDOW].find(b"%PDF-"), 0)
+
+
 def _extract_anydoc(path: str) -> str:
     mod = _anydoc()
     if mod is None:
         raise ExtractionError(_anydoc_missing_error(path))
     try:
         _check_size(os.path.getsize(path), MAX_ANYDOC_BYTES)
+        with open(path, "rb") as fh:
+            skip = _pdf_preamble(fh.read(PDF_HEADER_WINDOW), path)
+            if skip:
+                fh.seek(skip)
+                return _extract_anydoc_bytes(fh.read(), path)
         text = mod.to_markdown(path)
     except ExtractionError:
         raise
@@ -233,6 +249,7 @@ def _extract_anydoc_bytes(data: bytes, path: str) -> str:
     if mod is None:
         raise ExtractionError(_anydoc_missing_error(path))
     _check_size(len(data), MAX_ANYDOC_BYTES)
+    data = data[_pdf_preamble(data, path):]
     try:
         text = mod.to_markdown_bytes(data)
     except Exception as exc:
